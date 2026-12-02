@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -51,8 +52,13 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	json.NewEncoder(w).Encode(v)
 }
 
-// NewServer returns the HTTP handler for the service.
+// NewServer returns the HTTP handler for the service with the default rate limit.
 func NewServer(store *Store) http.Handler {
+	return NewServerWithLimiter(store, NewLimiter(defaultRateLimit, defaultRateWindow, time.Now))
+}
+
+// NewServerWithLimiter returns the HTTP handler, rate limiting POST /notes with l.
+func NewServerWithLimiter(store *Store, l *Limiter) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -63,7 +69,7 @@ func NewServer(store *Store) http.Handler {
 		writeJSON(w, http.StatusOK, store.All())
 	})
 
-	mux.HandleFunc("POST /notes", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /notes", rateLimitPost(l, func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Text string `json:"text"`
 		}
@@ -77,15 +83,20 @@ func NewServer(store *Store) http.Handler {
 			return
 		}
 		writeJSON(w, http.StatusCreated, store.Add(text))
-	})
+	}))
 
 	return mux
 }
 
 func main() {
+	limit, window, err := loadConfig(os.Getenv)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	addr := ":" + envOr("PORT", "8080")
 	log.Printf("notes-api listening on %s", addr)
-	log.Fatal(http.ListenAndServe(addr, NewServer(&Store{})))
+	log.Fatal(http.ListenAndServe(addr, NewServerWithLimiter(&Store{}, NewLimiter(limit, window, time.Now))))
 }
 
 func envOr(key, fallback string) string {
